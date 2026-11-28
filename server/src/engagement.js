@@ -6,7 +6,7 @@ import { clamp } from "./learner.js";
 import { clipKeys, decayed, eventValue } from "./reelsRanker.js";
 import { isPromoImpression } from "./promotions.js";
 
-export const EVENT_TYPES = new Set(["view", "like", "unlike", "share", "copy_link", "save", "unsave", "hide"]);
+export const EVENT_TYPES = new Set(["view", "like", "unlike", "share", "copy_link", "save", "unsave", "hide", "laugh"]);
 export const MAX_BATCH = 50;
 
 /** Clean one raw event from the client. Returns null when it can't be used. */
@@ -47,7 +47,9 @@ function shouldApply(userId, evt) {
 function bumpAffinity(userId, kind, key, delta, at) {
   if (!key || !delta) return;
   const row = q.get("SELECT score, updated_at FROM user_affinity WHERE user_id = ? AND kind = ? AND key = ?", userId, kind, key);
-  const score = (row ? decayed(row.score, row.updated_at, at) : 0) + delta;
+  // Capped, so a long binge can't bank so much affinity that months of skips are needed to undo it.
+  const cap = RANKING.affinity.cap;
+  const score = clamp((row ? decayed(row.score, row.updated_at, at) : 0) + delta, -cap, cap);
   q.run(`INSERT INTO user_affinity (user_id, kind, key, score, events, positive, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)
          ON CONFLICT(user_id, kind, key) DO UPDATE SET score = excluded.score, events = events + 1,
            positive = positive + excluded.positive, updated_at = excluded.updated_at`,
@@ -56,7 +58,7 @@ function bumpAffinity(userId, kind, key, delta, at) {
 
 const STAT_COLUMNS = {
   like: ["likes", 1], unlike: ["likes", -1], save: ["saves", 1], unsave: ["saves", -1],
-  share: ["shares", 1], copy_link: ["shares", 1], hide: ["hides", 1],
+  share: ["shares", 1], copy_link: ["shares", 1], hide: ["hides", 1], laugh: ["laughs", 1],
 };
 
 function bumpStats(videoId, evt, at) {

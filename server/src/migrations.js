@@ -53,6 +53,14 @@ export const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 2,
+    name: "laugh_signal",
+    sql: `
+      -- Laughs picked up by hands-free mode, as a clip-level count (no user ids, no face data).
+      ALTER TABLE clip_stats ADD COLUMN laughs INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export function runMigrations(db, list = MIGRATIONS) {

@@ -69,6 +69,9 @@ export const config = {
   },
 
   ranking: {
+    // Which ranker orders the main feed: "reels" (reelsRanker.js) or "classic" (ranker.js).
+    // Set AXOL_RANKER=classic to fall back without a deploy of new code.
+    engine: process.env.AXOL_RANKER === "classic" ? "classic" : "reels",
     batchSize: 8,
     exploreWeight: 0.35,
     freshnessWeight: 0.2,

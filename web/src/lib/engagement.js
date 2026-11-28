@@ -41,7 +41,8 @@ export function engagementFromBeacon(body, share = shareKind) {
     case "skip": return viewEvent(id, body);
     case "like":
     case "unlike":
-    case "hide": return { impressionId: id, type: body.type };
+    case "hide":
+    case "laugh": return { impressionId: id, type: body.type }; // laugh: hands-free "Made me laugh"
     case "share": return { impressionId: id, type: share() };
     default: return null; // progress, broken, cta
   }

@@ -11,7 +11,7 @@ import { q } from "./db.js";
 import { RANKING } from "./rankingConfig.js";
 import { safeTags, clamp } from "./learner.js";
 import { scoreVideo, loadUserModel, DISCOVERY_LABEL } from "./ranker.js";
-import { topicKey, steerableTopics } from "./topics.js";
+import { topicKey, steerableTopics, isFormatTag } from "./topics.js";
 
 const DAY = 86400e3;
 
@@ -42,7 +42,11 @@ export function clipKeys(video, cfg = RANKING) {
   return {
     creator: (video.creator || "").trim().toLowerCase(),
     topic: main ? topicKey(main) : "",
-    tags: tags.slice(0, cfg.affinity.tagsPerClip).map((t) => ({ key: topicKey(t.tag), relevance: t.relevance ?? 1 })).filter((t) => t.key),
+    // Format and vibe tags ("pov", "compilation") are on clips of every subject, so they say little
+    // about taste. They still train and score, at a fraction of their relevance.
+    tags: tags.slice(0, cfg.affinity.tagsPerClip)
+      .map((t) => ({ key: topicKey(t.tag), relevance: (t.relevance ?? 1) * (isFormatTag(t.tag) ? cfg.affinity.formatTagFactor : 1) }))
+      .filter((t) => t.key),
   };
 }
 
@@ -69,6 +73,7 @@ export function eventValue(evt, cfg = RANKING) {
     case "share": return V.share;
     case "copy_link": return V.copyLink;
     case "hide": return V.hide;
+    case "laugh": return V.laugh;
     default: return 0;
   }
 }
@@ -88,6 +93,7 @@ export function clipQuality(stats, cfg = RANKING) {
     save: rate(stats?.saves || 0, Q.prior.save),
     quickSkip: rate(stats?.quick_skips || 0, Q.prior.quickSkip),
     hide: rate(stats?.hides || 0, Q.prior.hide),
+    laugh: rate(stats?.laughs || 0, Q.prior.laugh),
   };
   // Weighted average of each rate's lift over its prior, so quality stays roughly in -1..2.
   let sum = 0, norm = 0;
@@ -98,6 +104,24 @@ export function clipQuality(stats, cfg = RANKING) {
   return { views, rates, quality: norm ? sum / norm : 0 };
 }
 
+/** 0..1: how readily this viewer laughs, from their laughs per view. */
+export function viewerHumor(laughs, views, cfg = RANKING) {
+  const H = cfg.humor;
+  return clamp(((laughs || 0) / ((views || 0) + H.priorViews)) / H.fullRate, 0, 1);
+}
+
+/** 0..1: how funny a clip is, from how often viewers laughed at it, or its tags before anyone has. */
+export function clipFunniness(video, stats, cfg = RANKING) {
+  const laughs = stats?.laughs || 0;
+  if (laughs > 0) {
+    const { rates } = clipQuality(stats, cfg);
+    const lift = (rates.laugh - cfg.quality.prior.laugh) / cfg.quality.prior.laugh;
+    return clamp(lift / cfg.quality.maxLift, 0, 1);
+  }
+  const words = new Set(safeTags(video.tags_json).flatMap((t) => String(t.tag).toLowerCase().split(/[^a-z]+/)));
+  return cfg.humor.tags.some((w) => words.has(w)) ? cfg.humor.taggedFunny : 0;
+}
+
 /** Popularity for cold start: how much a clip has been watched, scaled by how well it did. */
 export function popularity(stats, cfg = RANKING) {
   const { views, quality } = clipQuality(stats, cfg);
@@ -105,6 +129,12 @@ export function popularity(stats, cfg = RANKING) {
 }
 
 const squash = (x, cfg) => Math.tanh(x / cfg.affinity.scale);
+const topicEventsOf = (ctx, topic) => (topic ? (ctx.topicEvents?.get(topic) || 0) : 0);
+/** -1..1 from a topic's recent events: their mean value, shrunk toward 0 when there are few. A typical run of low watches gives about -0.6. */
+export function recentSignal(r) {
+  if (!r || !r.n) return 0;
+  return Math.tanh((3 * r.sum) / (r.n + 1));
+}
 
 /**
  * Score one candidate for one viewer. `user` = { affinity: Map("kind:key" -> {score, positive}),
@@ -127,22 +157,39 @@ export function scoreCandidate(video, user, ctx = {}, cfg = RANKING) {
   const warm = clamp((user.events || 0) / cfg.coldStart.events, 0, 1);
   const stats = ctx.stats?.get(video.id);
   const { quality } = clipQuality(stats, cfg);
+  // A bad recent run on this topic turns down everything long-term that says they like it.
+  const recent = recentSignal(ctx.recent?.get(keys.topic));
+  const gate = (x) => (x > 0 ? x * (1 + Math.min(0, recent)) : x);
   const parts = {
-    creator: warm * W.creatorAffinity * squash(creatorA?.score || 0, cfg),
-    topic: warm * W.topicAffinity * squash(topicA?.score || 0, cfg),
-    tags: warm * W.tagAffinity * (relSum ? tagSum / relSum : 0),
-    interest: W.statedInterest * clamp(interest.match || 0, -2, 2),
+    creator: gate(warm * W.creatorAffinity * squash(creatorA?.score || 0, cfg)),
+    topic: gate(warm * W.topicAffinity * squash(topicA?.score || 0, cfg)),
+    tags: gate(warm * W.tagAffinity * (relSum ? tagSum / relSum : 0)),
+    interest: gate(W.statedInterest * clamp(interest.match || 0, -2, 2)),
     quality: W.quality * quality,
     popularity: (1 - warm) * cfg.coldStart.popularity * popularity(stats, cfg),
     freshness: W.freshness * Math.pow(0.5, Math.max(0, (at - (video.created_at || at)) / DAY) / cfg.freshnessHalfLifeDays),
     seen: -W.seenPenalty * (ctx.seen?.get(video.id) || 0),
+    // What the viewer did with this topic in their last ~16 events. Long-term affinity is
+    // slow to turn; this lets "I'm done with soccer" (a run of quick swipes) show up today.
+    recent: W.recentTopic * recent,
+    // Optimism under uncertainty: a topic the viewer has hardly been shown might be a love.
+    uncertainty: W.uncertainty / Math.sqrt(1 + topicEventsOf(ctx, keys.topic)),
     instant: video.media_file ? W.instant : 0,
+    // "The amount of times you laugh": the more often a viewer laughs, the more clips that make
+    // people laugh are worth to them. Zero for anyone who never uses the laugh feature.
+    humor: W.humor * (user.humor || 0) * (user.humor ? clipFunniness(video, stats, cfg) : 0),
     noise: W.noise * (rand() - 0.5),
   };
   const total = Object.values(parts).reduce((a, b) => a + b, 0);
-  const isNew = !creatorA && !topicA && !keys.tags.some((t) => aff("tag", t.key));
+  // New to the viewer = they have barely watched anything on this clip's main topic. (Judging by
+  // any tag at all made almost nothing "new" after a few views, since broad and format tags are
+  // on everything.)
+  const topicEvents = topicEventsOf(ctx, keys.topic);
+  const isNew = topicEvents < cfg.exploration.minTopicEvents;
+  // Still worth testing: not already a clear love or a clear dislike.
+  const settled = Math.abs(squash(topicA?.score || 0, cfg)) >= cfg.exploration.settledAffinity;
   const underExposed = (stats?.views || 0) < cfg.exploration.underExposedViews;
-  return { video, total, parts, keys, isNew, underExposed, why: interest.why, creatorAffinity: creatorA };
+  return { video, total, parts, keys, isNew, settled, topicEvents, underExposed, laughs: stats?.laughs || 0, why: interest.why, creatorAffinity: creatorA };
 }
 
 /* ------------------------------------ re-ranking --------------------------------------- */
@@ -180,24 +227,30 @@ export function diversify(scored, size, rules = RANKING.diversity, startWith = [
 }
 
 /** Positions (0-based) that become exploration slots in a batch of `size`. Deterministic per rng. */
-export function explorationSlots(size, rng, cfg = RANKING) {
+export function explorationSlots(size, rng, cfg = RANKING, { cold = false } = {}) {
   const E = cfg.exploration;
-  const max = Math.floor(size * E.maxShare);
+  const rate = cold ? E.coldRate : E.rate;
+  const max = Math.floor(size * (cold ? E.coldMaxShare : E.maxShare));
   const slots = [];
-  for (let i = E.firstSlot; i < size && slots.length < max; i++) if (rng() < E.rate) slots.push(i);
+  for (let i = E.firstSlot; i < size && slots.length < max; i++) if (rng() < rate) slots.push(i);
   return slots;
 }
 
 /**
  * Final batch: the exploitation list from diversify(), with exploration picks dropped into the
- * slots explorationSlots() chose. Exploration candidates are clips new to the viewer or seen by
- * few people, picked at random (weighted toward better scores) and still subject to the
- * no-long-runs rule.
+ * slots explorationSlots() chose. Each exploration pick is the best clip of the topic the viewer has
+ * tried least (new topics, then undecided ones, then clips few people have seen), still subject to
+ * the no-long-runs rule.
  */
-export function assembleBatch(scored, size, { rng = Math.random, rules = RANKING.diversity, cfg = RANKING } = {}) {
-  const slots = new Set(explorationSlots(size, rng, cfg));
-  const explorePool = scored.filter((c) => c.isNew || c.underExposed);
+export function assembleBatch(scored, size, { rng = Math.random, rules = RANKING.diversity, cfg = RANKING, cold = false } = {}) {
+  const slots = new Set(explorationSlots(size, rng, cfg, { cold }));
+  // Topics the viewer has barely seen come first, then topics that are still undecided (neither a
+  // clear love nor a clear dislike) for a re-test, then clips few people have seen.
+  const fresh = scored.filter((c) => c.isNew);
+  const open = scored.filter((c) => c.keys?.topic && c.settled === false);
+  const explorePool = fresh.length ? fresh : open.length ? open : scored.filter((c) => c.underExposed);
   const exploreIds = new Set();
+  const exploredTopics = new Map();
   const picked = [];
   let rest = [...scored];
   for (let pos = 0; pos < size && (rest.length || explorePool.length); pos++) {
@@ -205,14 +258,16 @@ export function assembleBatch(scored, size, { rng = Math.random, rules = RANKING
     if (slots.has(pos)) {
       const options = explorePool.filter((c) => !exploreIds.has(c.video.id) && rest.includes(c) && !breaksRun(picked, c, rules));
       if (options.length) {
-        // Rank-weighted random pick: better-scoring exploration clips are likelier.
-        options.sort((a, b) => b.total - a.total);
-        const weights = options.map((_, i) => 1 / (i + 1));
-        let r = rng() * weights.reduce((a, b) => a + b, 0);
-        let i = 0;
-        while (i < options.length - 1 && (r -= weights[i]) > 0) i++;
-        choice = { ...options[i], explored: true };
+        // Try the least-tried topic (ties broken at random), with its best clip, so exploration
+        // actually covers new ground instead of re-testing whatever already scores well.
+        const tries = (c) => (c.topicEvents || 0) + (exploredTopics.get(c.keys?.topic) || 0);
+        const fewest = Math.min(...options.map(tries));
+        const topics = [...new Set(options.filter((c) => tries(c) === fewest).map((c) => c.keys?.topic))];
+        const topic = topics[Math.floor(rng() * topics.length)];
+        const best = options.filter((c) => c.keys?.topic === topic).sort((a, b) => b.total - a.total)[0];
+        choice = { ...best, explored: true };
         exploreIds.add(choice.video.id);
+        exploredTopics.set(topic, (exploredTopics.get(topic) || 0) + 1);
       }
     }
     if (!choice) {
@@ -238,6 +293,12 @@ export function explainPick(c) {
   // Creator affinity is the biggest single reason, and it comes from real positive engagement.
   const a = c.creatorAffinity;
   const biggest = Object.entries(c.parts).sort((x, y) => y[1] - x[1])[0]?.[0];
+  // Picked mainly because it made others laugh and this viewer laughs a lot. Only said when other
+  // viewers really did laugh at it, not just because of a comedy tag.
+  if (base.kind === "discovery" && biggest === "humor" && c.parts.humor >= 0.15 && c.laughs > 0) {
+    return { ...base, kind: "laugh", label: "Because it made people laugh", topic: null,
+      detail: `${c.laughs === 1 ? "Someone" : `${c.laughs} people`} laughed at this, and you laugh at clips like it.` };
+  }
   if (base.kind === "discovery" && a && a.positive >= 2 && biggest === "creator" && c.video.creator) {
     return { ...base, kind: "creator", label: `Because you watch ${c.video.creator}`, topic: null,
       detail: `You've enjoyed ${a.positive} clips from ${c.video.creator} recently.` };
@@ -253,7 +314,11 @@ export function loadSignals(userId, candidates, at = Date.now(), cfg = RANKING) 
   for (const r of q.all("SELECT kind, key, score, positive, updated_at FROM user_affinity WHERE user_id = ?", userId)) {
     affinity.set(`${r.kind}:${r.key}`, { score: decayed(r.score, r.updated_at, at, cfg.affinity.halfLifeDays), positive: r.positive });
   }
-  const events = q.get("SELECT COUNT(*) AS n FROM engagement_events WHERE user_id = ? AND applied = 1", userId)?.n || 0;
+  const counts = q.get(`SELECT COUNT(*) AS n, SUM(CASE WHEN type = 'view' THEN 1 ELSE 0 END) AS views,
+                               SUM(CASE WHEN type = 'laugh' THEN 1 ELSE 0 END) AS laughs
+                        FROM engagement_events WHERE user_id = ? AND applied = 1`, userId) || {};
+  const events = counts.n || 0;
+  const humor = viewerHumor(counts.laughs, counts.views, cfg);
   const ids = candidates.map((v) => v.id);
   const stats = new Map();
   const seen = new Map();
@@ -264,7 +329,22 @@ export function loadSignals(userId, candidates, at = Date.now(), cfg = RANKING) 
     for (const r of q.all(`SELECT * FROM clip_stats WHERE video_id IN (${marks})`, ...chunk)) stats.set(r.video_id, r);
     for (const r of q.all(`SELECT video_id, COUNT(*) AS n FROM impressions WHERE user_id = ? AND video_id IN (${marks}) GROUP BY video_id`, userId, ...chunk)) seen.set(r.video_id, r.n);
   }
-  return { affinity, events, stats, seen };
+  const topicEvents = new Map();
+  for (const r of q.all("SELECT key, events FROM user_affinity WHERE user_id = ? AND kind = 'topic'", userId)) topicEvents.set(r.key, r.events);
+  // The viewer's most recent counted events per main topic, the newest weighing most (an event
+  // counts half as much `halfLife` events later), so "recent" means the last few visits, not weeks.
+  const recent = new Map();
+  const rows = q.all(`SELECT e.value, v.tags_json, v.creator FROM engagement_events e JOIN videos v ON v.id = e.video_id
+                      WHERE e.user_id = ? AND e.applied = 1 ORDER BY e.id DESC LIMIT ?`, userId, cfg.recent.events);
+  rows.forEach((r, i) => {
+    const { topic } = clipKeys(r, cfg);
+    if (!topic) return;
+    const w = Math.pow(0.5, i / cfg.recent.halfLife);
+    const cur = recent.get(topic) || { sum: 0, n: 0 };
+    cur.sum += w * r.value; cur.n += w;
+    recent.set(topic, cur);
+  });
+  return { affinity, events, humor, stats, seen, topicEvents, recent };
 }
 
 /**
@@ -277,6 +357,7 @@ export function rankForUser(userId, candidates, size, { rand = Math.random, now:
   const user = {
     affinity: sig.affinity,
     events: sig.events,
+    humor: sig.humor,
     // The existing interest model (onboarding answers, searches, More/Less, learned tags) is one
     // term of the score, and its truthful explanation is reused. Its noise is turned off here.
     interest: (v) => {
@@ -284,15 +365,20 @@ export function rankForUser(userId, candidates, size, { rand = Math.random, now:
       return s ? { match: s.match, why: s.why } : null;
     },
   };
-  const ctx = { now: at, rand, stats: sig.stats, seen: sig.seen };
+  const ctx = { now: at, rand, stats: sig.stats, seen: sig.seen, topicEvents: sig.topicEvents, recent: sig.recent };
   const scored = [];
   for (const v of candidates) {
     const s = scoreCandidate(v, user, ctx, cfg);
     if (s) scored.push(s);
   }
-  const cold = sig.events < cfg.coldStart.events;
+  // Explore harder for new viewers, and for viewers whose recent views have mostly gone badly:
+  // whatever we think they like is not landing right now.
+  let recentSum = 0, recentN = 0;
+  for (const r of sig.recent.values()) { recentSum += r.sum; recentN += r.n; }
+  const bored = recentN >= cfg.recent.boredAfter && recentSum / recentN < 0;
+  const cold = sig.events < cfg.coldStart.events || bored;
   const rules = { ...cfg.diversity, maxSameTopicInRow: cold ? cfg.diversity.coldStartMaxSameTopicInRow : cfg.diversity.maxSameTopicInRow };
-  return assembleBatch(scored, size, { rng: rand, rules, cfg }).map((c) => {
+  return assembleBatch(scored, size, { rng: rand, rules, cfg, cold }).map((c) => {
     const why = explainPick(c);
     return { ...c, why, explanation: why.label, explore: c.explored ? 1 : 0, match: c.parts.interest };
   });

@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "node --experimental-sqlite --watch --no-warnings=ExperimentalWarning src/index.js",
     "start": "NODE_ENV=production node --experimental-sqlite --no-warnings=ExperimentalWarning src/index.js",
-    "test": "node --experimental-sqlite --test --no-warnings=ExperimentalWarning test/*.test.js"
+    "test": "node --experimental-sqlite --test --no-warnings=ExperimentalWarning test/*.test.js",
+    "eval:ranking": "node --experimental-sqlite --no-warnings=ExperimentalWarning scripts/eval-ranking.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "latest",

@@ -18,8 +18,9 @@ export function feedItem(impressionId, video, scored) {
 
 /** Rank and record the next batch for this viewer. */
 export function serveBatch(userId, candidates, size = config.ranking.batchSize, opts = {}) {
-  // Reels-style ranking (reelsRanker.js): affinities, clip quality, freshness, diversity, exploration.
-  const picked = rankForUser(userId, candidates, size, opts);
+  // Reels-style ranking (reelsRanker.js) by default; the classic interest ranker stays one flag away.
+  const engine = opts.engine || config.ranking.engine;
+  const picked = engine === "classic" ? rankBatch(candidates, loadUserModel(userId), size, opts) : rankForUser(userId, candidates, size, opts);
   const ins = db.prepare("INSERT INTO impressions (id, user_id, video_id, served_at, duration_ms, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
   return transaction(() => picked.map((p) => {
     const id = uid();
