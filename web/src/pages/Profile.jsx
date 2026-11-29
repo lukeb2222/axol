@@ -4,8 +4,9 @@ import { Refresh } from "../components/Icons.jsx";
 import Credit from "../components/Credit.jsx";
 import Invite from "../components/Invite.jsx";
 import HandsFree from "../components/HandsFree.jsx";
+import SavedClips from "../components/SavedClips.jsx";
 
-export default function Profile({ user, onLogout }) {
+export default function Profile({ user, onLogout, onPlayerOpen }) {
   const [p, setP] = useState(null);
   const [busy, setBusy] = useState("");
   const [links, setLinks] = useState("");
@@ -56,6 +57,8 @@ export default function Profile({ user, onLogout }) {
           <div className="stat"><div className="v">{hours < 1 ? `${Math.round(p.stats.watched_ms / 60000)}m` : `${hours.toFixed(1)}h`}</div><div className="k">watched</div></div>
           <div className="stat"><div className="v">{p.stats.likes || 0}</div><div className="k">likes</div></div>
         </div>
+
+        <SavedClips onPlayerOpen={onPlayerOpen} />
 
         <HandsFree />
 

@@ -57,7 +57,7 @@ export default function App() {
       {/* Search keeps its results while you look at other tabs. */}
       <div hidden={tab !== "search"}><Search onPlayerOpen={setSearchPlaying} /></div>
       {tab === "dash" && <Dashboard key={visit} user={state.user} onGoReels={() => go("reels")} onPlayerOpen={setLibraryPlaying} />}
-      {tab === "you" && <Profile key={visit} user={state.user} onLogout={logout} />}
+      {tab === "you" && <Profile key={visit} user={state.user} onLogout={logout} onPlayerOpen={setLibraryPlaying} />}
       {tab === "owner" && <Admin key={visit} user={state.user} onOwner={onOwner} />}
 
       {!searchPlaying && !libraryPlaying && (
