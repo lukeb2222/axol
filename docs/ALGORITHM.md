@@ -222,3 +222,27 @@ everyone.
 - Weights saturate softly and decay globally, so no single interest can permanently dominate.
 - Every re-synthesis is logged (`synth_log`) and visible as "tuning history".
 - All AI calls have deterministic fallbacks; a refusal or outage degrades quality, never availability.
+
+## 14. "Why this clip?", vibe modes and saved clips
+
+**Why this clip?** (`ranker.js -> signals`). Besides the one-line label (section 11), every scored clip
+carries up to four `signals`: the terms that actually lifted its score, strongest first, each with the
+amount it added: an interest match ("You love: street food (0.82)", "You asked for: coffee",
+"Might be your thing: …" for unconfirmed guesses), the UCB exploration bonus naming the least-tested
+subject on the clip ("Exploring: woodworking"), the vibe-mode bonus, freshness, platform affinity and
+instant playback. A wild-card pick (section 7) leads with "Wild card". The compact form is stored on
+the impression (`impressions.why_json`) and returned with each feed item; the player's reason chip
+and Why button open it.
+
+**Vibe modes** (`vibes.js`). For you / Chill / Learn / Hype / Surprise me, stored per user
+(`profiles.vibe_mode`). A mode only changes ranking: it multiplies interest match and exploration,
+adds a bonus for clips whose tags carry the mode's words (`tutorial`, `satisfying`, `highlight`…),
+and sets the wild-card rate (Surprise me always slots one). Switching re-plans the clips loaded after
+the one on screen, like steering. The interest model is never written by a mode, and the learner damps
+what the mode chose (`modeDamp`): tags that fit the mode train at half strength and are never adopted as
+new interests; Surprise-me picks train at 75%. Each impression records its mode (`impressions.mode`).
+
+**Saved clips** (`saves.js`). Save/unsave from the player rail (or S on a keyboard). Saved clips live in
+`saves` and play from the You tab in axol's player with fresh impressions. A save marks the impression
+(`impressions.saved`), and `engagementScore` adds +0.7 for it, slightly more than a like, so it trains
+the clip's tags when the card is finalized.

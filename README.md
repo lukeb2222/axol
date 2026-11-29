@@ -91,6 +91,10 @@ POST /api/search/discover       { q }        # optional: fresh search on platfor
 POST /api/feed/steer            { impressionId, tag, direction: more|less, queue: [impressionId…] }
 GET  /api/search/suggest        GET /api/dashboard?tz=<minutes east of UTC>
 GET  /api/library               -> { liked[], history[] }  # playable items, same shape as the feed
+GET  /api/feed/mode             POST /api/feed/mode { mode: auto|chill|learn|hype|surprise, queue: [impressionId…] }
+GET  /api/feed/why/:impressionId -> { why: { label, detail, signals[{ kind, label, value }], mode } }
+GET  /api/saved                 POST /api/saved/play { ids }    DELETE /api/saved/:videoId
+POST /api/events                { impressionId, type: save|unsave }   # saving is also a learning signal
 ```
 
 ## Tests
