@@ -174,8 +174,29 @@ for (const [name, ddl] of [
 db.exec("UPDATE videos SET media_fails = 0 WHERE media_file = '' AND media_src LIKE 'https://api.apify.com/%' AND media_fails > 0");
 
 const impCols = new Set(db.prepare("PRAGMA table_info(impressions)").all().map((c) => c.name));
-// How long the clip took to show its first frame after it became the active one (0 = never did).
-if (!impCols.has("start_ms")) db.exec("ALTER TABLE impressions ADD COLUMN start_ms INTEGER NOT NULL DEFAULT 0");
+for (const [name, ddl] of [
+  // How long the clip took to show its first frame after it became the active one (0 = never did).
+  ["start_ms", "INTEGER NOT NULL DEFAULT 0"],
+  ["why_json", "TEXT NOT NULL DEFAULT ''"],      // compact "Why this clip?" breakdown as served
+  ["mode", "TEXT NOT NULL DEFAULT ''"],          // vibe mode the clip was ranked under ('' = For you)
+  ["saved", "INTEGER NOT NULL DEFAULT 0"],       // saved to the viewer's collection while watching
+]) if (!impCols.has(name)) db.exec(`ALTER TABLE impressions ADD COLUMN ${name} ${ddl}`);
+
+// The vibe mode a viewer last picked in the feed (see vibes.js). It re-weights ranking only.
+const profileCols = new Set(db.prepare("PRAGMA table_info(profiles)").all().map((c) => c.name));
+if (!profileCols.has("vibe_mode")) db.exec("ALTER TABLE profiles ADD COLUMN vibe_mode TEXT NOT NULL DEFAULT 'auto'");
+
+// Clips a viewer saved to watch again. One row per clip, however many times it was shown.
+db.exec(`
+CREATE TABLE IF NOT EXISTS saves (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  impression_id TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_saves_user ON saves(user_id, created_at);
+`);
 
 const userCols = new Set(db.prepare("PRAGMA table_info(users)").all().map((c) => c.name));
 for (const [name, ddl] of [

@@ -8,7 +8,9 @@ import { openingItems, promotionStats, isPromoImpression } from "../promotions.j
 import { track } from "../activity.js";
 import { referralState, submitAd, sponsoredItem, AdError } from "../referrals.js";
 import { adminRouter } from "./admin.js";
-import { serveBatch, steerFeed, SteerError } from "../feedService.js";
+import { serveBatch, steerFeed, SteerError, switchVibe, storedWhy } from "../feedService.js";
+import { getVibe, vibeList } from "../vibes.js";
+import { saveClip, unsaveClip, listSaved, playSaved, SaveError } from "../saves.js";
 import { boostTopic, muteTopic, removeTopic } from "../preferences.js";
 import { runDiscovery, upsertVideos, tagPending, saveQueries } from "../ingest.js";
 import { learnFromImpression, safeTags } from "../learner.js";
@@ -83,7 +85,50 @@ apiRouter.get("/feed", async (req, res) => {
     const ad = sponsoredItem(userId, new Set(items.map((i) => i.id)));
     if (ad) items.splice(3, 0, ad);
   }
-  res.json({ items, poolSize: candidates.length, discovering: candidates.length < config.ranking.minPool, discoveryReady: !!config.youtubeApiKey || !!config.discoveryProviderUrl || apifyEnabled() });
+  res.json({ items, mode: getVibe(userId), poolSize: candidates.length, discovering: candidates.length < config.ranking.minPool, discoveryReady: !!config.youtubeApiKey || !!config.discoveryProviderUrl || apifyEnabled() });
+});
+
+/** The vibe modes, and which one this viewer has on. */
+apiRouter.get("/feed/mode", (req, res) => res.json({ mode: getVibe(req.user.id), modes: vibeList() }));
+
+/**
+ * Switch vibe mode: { mode, queue: [impressionId…] }. Like steering, `queue` is what the player has
+ * loaded after the current clip; the response's `queue` replaces it.
+ */
+apiRouter.post("/feed/mode", (req, res) => {
+  try {
+    const b = req.body || {};
+    track(req.user.id, "vibe", { mode: String(b.mode || "") });
+    res.json(switchVibe(req.user.id, { mode: String(b.mode || ""), queue: Array.isArray(b.queue) ? b.queue : [] }));
+  } catch (e) {
+    if (e instanceof SteerError) return res.status(400).json({ error: e.message });
+    throw e;
+  }
+});
+
+/** The explanation recorded when this clip was served (the Why panel, as it was). */
+apiRouter.get("/feed/why/:impressionId", (req, res) => {
+  const why = storedWhy(req.user.id, req.params.impressionId);
+  if (!why) return res.status(404).json({ error: "unknown clip" });
+  res.json({ why });
+});
+
+/* ------------------------------------ saved ------------------------------------- */
+
+apiRouter.get("/saved", (req, res) => res.json(listSaved(req.user.id, { limit: Number(req.query.n) || 60 })));
+
+/** Open saved clips in the player: { ids: [videoId…] } in the order to play them. */
+apiRouter.post("/saved/play", (req, res) => res.json({ items: playSaved(req.user.id, Array.isArray(req.body?.ids) ? req.body.ids : []) }));
+
+/** Remove from the collection by clip id (the Saved grid). In the player, the "unsave" event does this. */
+apiRouter.delete("/saved/:videoId", (req, res) => {
+  try {
+    track(req.user.id, "unsave", { videoId: req.params.videoId });
+    res.json(unsaveClip(req.user.id, { videoId: req.params.videoId }));
+  } catch (e) {
+    if (e instanceof SaveError) return res.status(400).json({ error: e.message });
+    throw e;
+  }
 });
 
 /* ------------------------------------ events ------------------------------------ */
@@ -119,6 +164,13 @@ apiRouter.post("/events", async (req, res) => {
     case "share":
       q.run("UPDATE impressions SET shared = 1, updated_at = ? WHERE id = ?", now(), imp.id);
       return res.json({ ok: true });
+    case "save":
+    case "unsave": {
+      // Saved clips are a collection and a learning signal: a save counts like a strong like.
+      track(userId, type, { videoId: imp.video_id });
+      const out = type === "save" ? saveClip(userId, imp.id) : unsaveClip(userId, { impressionId: imp.id });
+      return res.json({ ok: true, ...out });
+    }
     case "cta":
       // A tap on a promoted clip's channel link. Already recorded in the event log above.
       return res.json({ ok: true });

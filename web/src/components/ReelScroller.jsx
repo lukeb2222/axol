@@ -19,7 +19,7 @@ const easeOutQuart = (t) => 1 - Math.pow(1 - t, 4);
  * The clip under the viewport's midpoint is active; its neighbours are mounted and the next one is
  * buffered ahead of time, so a swipe lands on moving video rather than a spinner.
  */
-export default function ReelScroller({ items, onNeedMore, onRemove, onSteer, paused, startIndex = 0, overlay, onClose, title, tail, right, onActiveChange }) {
+export default function ReelScroller({ items, onNeedMore, onRemove, onSteer, paused, startIndex = 0, overlay, onClose, title, tail, right, onActiveChange, onSaved }) {
   const [active, setActive] = useState(startIndex);
   const [help, setHelp] = useState(false);
   useEffect(() => { onActiveChange?.(active); }, [active, onActiveChange]);
@@ -176,6 +176,7 @@ export default function ReelScroller({ items, onNeedMore, onRemove, onSteer, pau
       else if (["ArrowUp", "PageUp", "k"].includes(k)) { e.preventDefault(); goTo(live.current.active - 1); }
       else if (k.toLowerCase() === "m") toggleSound();
       else if (k.toLowerCase() === "l") { e.preventDefault(); playerCommands()?.like?.(); }
+      else if (k.toLowerCase() === "s") { e.preventDefault(); playerCommands()?.save?.(); }
       else if (k.toLowerCase() === "c") { e.preventDefault(); playerCommands()?.share?.(); }
     };
     window.addEventListener("keydown", onKey);
@@ -265,7 +266,7 @@ export default function ReelScroller({ items, onNeedMore, onRemove, onSteer, pau
             <VideoCard item={item} active={idx === active && !paused} near={Math.abs(idx - active) === 1} prewarm={idx === active + 1 && !paused} warm={idx === active + 2 && !paused}
               soundOn={soundOn} needsGesture={needsGesture} paused={paused} next={items[idx + 1]}
               onFinished={onFinished} onHide={onRemove} onWantSound={wantSound} onSoundBlocked={onSoundBlocked} onBroken={onBroken} onAlive={onAlive} onSteer={onSteer ? steer : undefined} showHint={hint && idx === 0 && !locked}
-              held={locked && idx === active} nudge={nudge} onPromoDone={release} onShared={onShared} />
+              held={locked && idx === active} nudge={nudge} onPromoDone={release} onShared={onShared} onSaved={onSaved} />
           </div>
         ))}
         {/* The loading card is deliberately not a snap point: browsers keep following whichever

@@ -34,6 +34,12 @@ export const api = {
   steer: (b) => call("POST", "/feed/steer", b),
   suggest: () => call("GET", "/search/suggest"),
   library: () => call("GET", "/library"),
+  mode: () => call("GET", "/feed/mode"),
+  setMode: (b) => call("POST", "/feed/mode", b),
+  why: (impressionId) => call("GET", `/feed/why/${encodeURIComponent(impressionId)}`),
+  saved: () => call("GET", "/saved"),
+  playSaved: (ids) => call("POST", "/saved/play", { ids }),
+  unsave: (videoId) => call("DELETE", `/saved/${encodeURIComponent(videoId)}`),
 
   feedback: (text) => call("POST", "/feedback", { text }),
   referrals: () => call("GET", "/referrals"),

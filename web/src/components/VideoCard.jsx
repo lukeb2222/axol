@@ -7,23 +7,26 @@ import Poster from "./Poster.jsx";
 import { posterCandidates } from "../lib/posters.js";
 import { beacon } from "../lib/api.js";
 import { setPlayerCommands } from "../lib/playerCommands.js";
-import { Heart, EyeOff, Share, Info, Play, Volume } from "./Icons.jsx";
+import { Heart, EyeOff, Share, Info, Play, Volume, Bookmark } from "./Icons.jsx";
+import { topReasons } from "../lib/why.js";
 
 const ASSUMED_EMBED_MS = 20000; // typical short clip when the platform hides duration
 const PROGRESS_EVERY_MS = 2000;
 const LABEL = { youtube: "Shorts", tiktok: "TikTok", instagram: "Reels" };
 
-export default function VideoCard({ item, active, near, prewarm, warm, soundOn, needsGesture, paused, next, onFinished, onHide, onWantSound, onSoundBlocked, onBroken, onAlive, onSteer, onShared, showHint, held, nudge, onPromoDone }) {
+export default function VideoCard({ item, active, near, prewarm, warm, soundOn, needsGesture, paused, next, onFinished, onHide, onWantSound, onSoundBlocked, onBroken, onAlive, onSteer, onShared, onSaved, showHint, held, nudge, onPromoDone }) {
   // axol's own player whenever the server holds the file; the platform's embed otherwise.
   const [nativeFailed, setNativeFailed] = useState(false);
   const kind = item.videoUrl && !nativeFailed ? "native" : item.embedKind;
   const [liked, setLiked] = useState(!!item.liked);
+  const [saved, setSaved] = useState(!!item.saved);
   const [bursts, setBursts] = useState([]);
   const [userPaused, setUserPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [showInfo, setShowInfo] = useState(false);
   // The short label and the Why panel read the same object, so they cannot disagree.
   const why = item.why || { label: item.reason, detail: "", clipTopics: [] };
+  const reasons = topReasons(why);
   const topics = item.topics || [];
   const [steer, setSteer] = useState({ busy: "", done: {}, message: "" });
   const doSteer = async (topic, direction) => {
@@ -153,6 +156,13 @@ export default function VideoCard({ item, active, near, prewarm, warm, soundOn, 
     beacon({ impressionId: item.impressionId, type: on ? "like" : "unlike" });
   }, [item.impressionId]);
 
+  // Save to the viewer's collection. Also a learning signal: the server scores a save like a strong like.
+  const save = useCallback((on = true) => {
+    setSaved(on);
+    beacon({ impressionId: item.impressionId, type: on ? "save" : "unsave" }).then((r) => { if (r && r.ok === false) setSaved(!on); });
+    onSaved?.(item, on);
+  }, [item, onSaved]);
+
   const share = async () => {
     let copied = false, shared = false;
     try {
@@ -174,10 +184,11 @@ export default function VideoCard({ item, active, near, prewarm, warm, soundOn, 
     if (!active) return;
     return setPlayerCommands({
       like: () => like(!liked),
+      save: () => { if (!promo) save(!saved); },
       share,
       pause: () => { if (controllable) setUserPaused((p) => !p); },
     });
-  }, [active, liked, like, share, controllable]);
+  }, [active, liked, like, saved, save, promo, share, controllable]);
 
   const hide = () => {
     acc.current.finalized = true;
@@ -272,7 +283,9 @@ export default function VideoCard({ item, active, near, prewarm, warm, soundOn, 
       {showHint && !broken && <div className="hint"><span>▲</span>swipe up for the next one</div>}
 
       <div className="meta">
-        <span className={`reason ${promo ? "promo" : ""}`}>{promo ? "Ad · " : "✦ "}{why.label}</span>
+        {promo
+          ? <span className="reason promo">Ad · {why.label}</span>
+          : <button className={`reason tappable ${showInfo ? "on" : ""}`} onClick={() => setShowInfo((s) => !s)} aria-expanded={showInfo} aria-label={`Why this clip: ${why.label}`} data-testid="why-chip">✦ {why.label}<span className="whyq" aria-hidden="true">?</span></button>}
         <div className="row"><span className={`srcpill ${item.source}`}>{LABEL[item.source] || item.source}</span>{item.creator && <span className="creator">{item.creator}</span>}</div>
         {item.title && <div className="title">{item.title}</div>}
         {promo?.cta && <a className={`promo-cta ${held ? "" : "ready"}`} href={promo.cta.url} target="_blank" rel="noopener" onClick={openCta} data-testid="promo-cta"><span className="yt">▶</span>{promo.cta.label}</a>}
@@ -280,6 +293,17 @@ export default function VideoCard({ item, active, near, prewarm, warm, soundOn, 
           <div className="whypanel" role="dialog" aria-label="Why this clip">
             <div className="why-head">Why this clip</div>
             <div className="why-label">{why.label}</div>
+            {why.signals?.length > 0 && (
+              <ul className="why-reasons" data-testid="why-reasons">
+                {reasons.map((r, i) => (
+                  <li key={i} className={`why-reason ${r.kind}`}>
+                    <span className="why-ico" aria-hidden="true">{r.icon}</span>
+                    <span className="why-text">{r.text}</span>
+                    <span className="why-meter" aria-hidden="true"><span style={{ width: `${Math.round(r.strength * 100)}%` }} /></span>
+                  </li>
+                ))}
+              </ul>
+            )}
             {why.detail && <p className="why-detail">{why.detail}</p>}
             {topics.length > 0 && onSteer && (
               <>
@@ -307,6 +331,7 @@ export default function VideoCard({ item, active, near, prewarm, warm, soundOn, 
       <div className="rail">
         <button className={`rbtn ${liked ? "liked" : ""}`} onClick={() => like(!liked)}><span className="ico"><Heart filled={liked} /></span>{liked ? "Liked" : "Like"}</button>
         {!held && <button className="rbtn" onClick={hide}><span className="ico"><EyeOff /></span>Not me</button>}
+        {!promo && <button className={`rbtn ${saved ? "saved" : ""}`} onClick={() => save(!saved)} aria-pressed={saved} data-testid="save-btn"><span className="ico"><Bookmark filled={saved} /></span>{saved ? "Saved" : "Save"}</button>}
         <button className="rbtn" onClick={share}><span className="ico"><Share /></span>Share</button>
         <button className="rbtn" onClick={() => setShowInfo((s) => !s)}><span className="ico"><Info /></span>Why</button>
       </div>

@@ -3,6 +3,7 @@ import { q } from "./db.js";
 import { config } from "./config.js";
 import { safeTags } from "./learner.js";
 import { topicKey, contentWords, relate, isAbout, isFormatTag, prettyTopic, prettyShared, steerableTopics } from "./topics.js";
+import { vibeOf, vibeFit, vibeReason } from "./vibes.js";
 
 const R = config.ranking;
 const MAXW = config.learning.maxWeight;
@@ -76,12 +77,18 @@ export function isAvoided(tags, model) {
   return tags.some((t) => model.avoidKeys.has(topicKey(t.tag)) || model.avoid.some((a) => isAbout(t.tag, a)));
 }
 
-/** Pure scoring function (exported for tests). */
-export function scoreVideo(video, model, { rand = Math.random } = {}) {
+/**
+ * Pure scoring function (exported for tests).
+ * `mode` is the viewer's vibe mode (vibes.js): it re-weights match, exploration and a vibe bonus
+ * for this ranking only. The model itself is never changed by it.
+ */
+export function scoreVideo(video, model, { rand = Math.random, mode } = {}) {
   const tags = safeTags(video.tags_json);
   if (isAvoided(tags, model)) return null;
+  const vibe = vibeOf(mode);
   let relSum = 0, match = 0, explore = 0;
   const links = [];
+  let probe = null; // the clip topic exploration most wants to test
   for (const { tag, relevance } of tags) {
     relSum += relevance;
     const hit = lookupInterest(tag, model);
@@ -92,21 +99,65 @@ export function scoreVideo(video, model, { rand = Math.random } = {}) {
     }
     // UCB-style bonus: tags the user has rarely been shown are worth testing.
     const n = hit?.interest.impressions || 0;
-    explore += relevance * Math.sqrt(Math.log(model.totalViews + 2) / (n + 1));
+    const bonus = relevance * Math.sqrt(Math.log(model.totalViews + 2) / (n + 1));
+    explore += bonus;
+    if (relevance >= 0.5 && !isFormatTag(tag) && n < 3 && (!probe || bonus > probe.bonus)) probe = { tag, bonus };
   }
   const norm = Math.max(1, relSum);
-  match /= norm;
-  for (const l of links) l.value /= norm;
-  explore = (explore / norm) * R.exploreWeight;
+  match = (match / norm) * vibe.matchMul;
+  for (const l of links) l.value = (l.value / norm) * vibe.matchMul;
+  explore = (explore / norm) * R.exploreWeight * vibe.exploreMul;
   const ageDays = (Date.now() - video.created_at) / 86400e3;
   const freshness = Math.exp(-ageDays / 14) * R.freshnessWeight;
   const sourceBonus = 0.3 * (model.sourceAff.get(video.source) || 0);
   const noise = gumbel(rand) * R.noise;
   // A clip axol holds the file for starts instantly and always plays; an embed may not.
   const instant = video.media_file ? R.instantBonus : 0;
+  const fit = vibe.vibeWeight ? vibeFit(tags, vibe.id) : { fit: 0, tag: null };
+  const vibeBonus = vibe.vibeWeight * fit.fit;
   const why = explain({ tags, links, match, explore });
-  return { total: match + explore + freshness + sourceBonus + noise + instant, match, explore, why, explanation: why.label };
+  why.signals = signals({ links, explore, probe, ageDays, freshness, sourceBonus, source: video.source, instant, vibeBonus, vibeTag: fit.tag, mode: vibe.id });
+  return { total: match + explore + freshness + sourceBonus + noise + instant + vibeBonus, match, explore, vibe: vibeBonus, why, explanation: why.label };
 }
+
+const PLATFORM = { youtube: "Shorts", tiktok: "TikTok", instagram: "Reels" };
+const r2 = (x) => Math.round(x * 100) / 100;
+
+/**
+ * The "Why this clip?" breakdown: every term that lifted this clip's score, in plain language,
+ * strongest first. Each line names only what actually contributed, with the amount it added.
+ *   love / asked / guess  — an interest the clip matched (one line per interest, tags summed)
+ *   explore               — the UCB bonus, naming the least-tested topic on the clip
+ *   vibe                  — the vibe mode's bonus
+ *   fresh / platform / instant — the smaller terms, shown when they are what's left
+ * The wild-card line is added by rankBatch, which is where that decision is made.
+ */
+export function signals({ links = [], explore = 0, probe = null, ageDays = 99, freshness = 0, sourceBonus = 0, source = "", instant = 0, vibeBonus = 0, vibeTag = null, mode = "auto" }) {
+  const out = [];
+  const perInterest = new Map();
+  for (const l of links) {
+    const g = perInterest.get(l.interest.key) || { interest: l.interest, sum: 0 };
+    g.sum += l.value;
+    perInterest.set(l.interest.key, g);
+  }
+  for (const { interest: it, sum } of perInterest.values()) {
+    if (sum < 0.05) continue;
+    const name = prettyTopic(it.tag);
+    const asked = it.origin === "onboarding" || it.origin === "search" || it.origin === "asked";
+    if (it.positive >= 1) out.push({ kind: "love", label: `You love: ${name}`, value: r2(sum) });
+    else if (asked) out.push({ kind: "asked", label: `You asked for: ${name}`, value: r2(sum) });
+    else out.push({ kind: "guess", label: `Might be your thing: ${name}`, value: r2(sum) });
+  }
+  if (explore >= 0.1) out.push({ kind: "explore", label: probe ? `Exploring: ${prettyTopic(probe.tag)}` : "Exploring something new", value: r2(explore) });
+  if (vibeBonus >= 0.05) out.push({ kind: "vibe", label: vibeReason(mode, vibeTag), value: r2(vibeBonus) });
+  if (ageDays < 3 && freshness >= 0.05) out.push({ kind: "fresh", label: ageDays < 1 ? "Fresh: new today" : `Fresh: added ${Math.ceil(ageDays)} days ago`, value: r2(freshness) });
+  if (sourceBonus >= 0.05) out.push({ kind: "platform", label: `You watch ${PLATFORM[source] || source} clips through`, value: r2(sourceBonus) });
+  if (instant > 0) out.push({ kind: "instant", label: "Plays instantly", value: r2(instant) });
+  return out.sort((a, b) => b.value - a.value).slice(0, 4);
+}
+
+/** The compact form stored with each impression and sent with each feed item. */
+export const compactWhy = (why) => ({ kind: why.kind, label: why.label, detail: why.detail || "", signals: why.signals || [] });
 
 export const DISCOVERY_LABEL = "Something new, to see if it lands";
 
@@ -187,12 +238,13 @@ export function rankBatch(candidates, model, size = R.batchSize, opts = {}) {
     if (chosen.video.creator) seenCreators.set(chosen.video.creator, (seenCreators.get(chosen.video.creator) || 0) + 1);
     picked.push(chosen);
   }
-  // Variable reward: occasionally slot a pure-exploration pick a few cards in.
-  if (opts.wild !== false && picked.length >= 4 && scored.length && Math.random() < 0.6) {
+  // Variable reward: occasionally slot a pure-exploration pick a few cards in. "Surprise me" always does.
+  if (opts.wild !== false && picked.length >= 4 && scored.length && Math.random() < vibeOf(opts.mode).wildChance) {
     scored.sort((a, b) => b.explore - a.explore);
     const wild = scored[0];
     wild.why = { kind: "discovery", label: DISCOVERY_LABEL, topic: null, clipTopics: wild.why.clipTopics,
-      detail: "This is a test pick, chosen because you've seen little like it. How long you watch tells axol whether to show more." };
+      detail: "This is a test pick, chosen because you've seen little like it. How long you watch tells axol whether to show more.",
+      signals: [{ kind: "wild", label: "Wild card: a deliberate surprise", value: null }, ...(wild.why.signals || []).filter((s) => s.kind !== "love").slice(0, 3)] };
     wild.explanation = wild.why.label;
     picked.splice(3, 0, wild);
     if (picked.length > size) picked.pop();

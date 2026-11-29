@@ -443,3 +443,39 @@ select { background: #16161a; color: var(--fg); border: 1px solid var(--line); b
 .keylist { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 8px; }
 .keylist li { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: 14px; }
 .keylist kbd { font: 600 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 4px 8px; border-radius: 8px; background: #1c1c22; border: 1px solid var(--line); color: var(--fg); white-space: nowrap; }
+
+/* "Why this clip?": the reason chip opens the panel; the panel lists the top reasons with a meter. */
+.meta .reason.tappable { pointer-events: auto; cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; transition: background 0.15s, border-color 0.15s, transform 0.15s cubic-bezier(.2,.9,.3,1.5); }
+.meta .reason.tappable:hover, .meta .reason.tappable.on { background: rgba(200,255,61,0.22); border-color: rgba(200,255,61,0.6); }
+.meta .reason.tappable:active { transform: scale(0.96); }
+.whyq { display: inline-grid; place-items: center; width: 16px; height: 16px; margin-left: 2px; border-radius: 50%; font-size: 10px; font-weight: 800; color: #000; background: var(--accent); flex: none; }
+.why-reasons { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 6px; }
+.why-reason { display: grid; grid-template-columns: 22px 1fr 54px; align-items: center; gap: 8px; font-size: 13px; color: #fff; }
+.why-ico { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; font-size: 12px; background: rgba(255,255,255,0.1); }
+.why-reason.love .why-ico { background: rgba(255,59,107,0.22); color: var(--heart); }
+.why-reason.explore .why-ico, .why-reason.wild .why-ico { background: rgba(139,92,246,0.3); }
+.why-reason.vibe .why-ico { background: rgba(200,255,61,0.18); color: var(--accent); }
+.why-text { line-height: 1.3; }
+.why-meter { height: 4px; border-radius: 4px; background: rgba(255,255,255,0.12); overflow: hidden; }
+.why-meter > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.is-active .rail > :nth-child(5) { transition-delay: 0.3s; } .is-active .rail > :nth-child(6) { transition-delay: 0.35s; }
+.rbtn.saved .ico { background: rgba(200,255,61,0.2); color: var(--accent); animation: pop 0.45s cubic-bezier(.2,.9,.3,1.6); }
+
+/* Vibe switcher in the player's top bar. */
+.vibes { position: relative; }
+.vibepill .spin { width: 14px; height: 14px; }
+.vibemenu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 30; width: 230px; display: grid; gap: 4px; padding: 10px; border-radius: 16px; background: rgba(14,14,18,0.92); backdrop-filter: blur(18px); border: 1px solid rgba(255,255,255,0.14); box-shadow: 0 12px 40px rgba(0,0,0,0.5); animation: fadeIn 0.2s ease both; }
+.vibemenu .why-head { margin: 2px 4px 4px; }
+.vibeopt { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; font-size: 14px; font-weight: 600; color: #fff; text-align: left; border: 1px solid transparent; }
+.vibeopt:hover { background: rgba(255,255,255,0.08); }
+.vibeopt.on { background: rgba(200,255,61,0.14); border-color: rgba(200,255,61,0.45); color: var(--accent); }
+.vibe-emoji { width: 20px; text-align: center; }
+
+/* Saved collection on the You tab. */
+.savedtile { position: relative; }
+.savedtile .tile { width: 100%; }
+.savedtile.gone .tile { opacity: 0.5; cursor: default; }
+.savedtile .loadspin { width: 40px; height: 40px; }
+.unsave { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,0.6); border: 1px solid rgba(255,255,255,0.18); color: #fff; z-index: 2; }
+.unsave:hover { background: rgba(255,59,107,0.5); }
+.unsave svg { width: 14px; height: 14px; }
