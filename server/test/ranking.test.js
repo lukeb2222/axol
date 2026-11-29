@@ -8,7 +8,7 @@ process.env.AXOL_DISABLE_AI = "1";
 
 const {
   seededRng, decayed, eventValue, clipQuality, popularity, scoreCandidate, diversify, breaksRun,
-  explorationSlots, assembleBatch, clipKeys, explainPick,
+  explorationSlots, assembleBatch, clipKeys, explainPick, recentSignal, viewerHumor, clipFunniness,
 } = await import("../src/reelsRanker.js");
 const { RANKING } = await import("../src/rankingConfig.js");
 
@@ -182,4 +182,68 @@ test("explanations: exploration picks say so; creator picks name the creator onl
   assert.equal(explainPick({ ...base, creatorAffinity: { score: 2, positive: 1 } }).kind, "discovery");
   const watch = { kind: "watch", label: "Because you watch cooking", clipTopics: [] };
   assert.equal(explainPick({ ...base, why: watch, creatorAffinity: { score: 2, positive: 5 } }).label, watch.label, "a topic reason is kept");
+});
+
+/* ---------------------------------------------------- accuracy fixes (2026-11-28) */
+
+test("format tags count for a fraction: a shared \"pov\" says little about taste", () => {
+  const keys = clipKeys(clip("p", { tags: [["motocross", 1], ["pov", 0.8]] }));
+  const pov = keys.tags.find((t) => t.key === "pov");
+  assert.ok(Math.abs(pov.relevance - 0.8 * RANKING.affinity.formatTagFactor) < 1e-9);
+  assert.equal(keys.tags.find((t) => t.key === "motocross").relevance, 1);
+});
+
+test("exploration: tries the topic the viewer has seen least, not whatever already scores best", () => {
+  const mk = (id, topic, total, topicEvents) => ({ ...scored(id, `c-${id}`, topic, total), isNew: topicEvents < 2, settled: false, topicEvents });
+  const list = [
+    ...Array.from({ length: 10 }, (_, i) => mk(`liked${i}`, `liked${i % 3}`, 5 - i * 0.1, 20)),
+    mk("tried-once", "tried", 2, 1), mk("never-a", "never", 0.5, 0), mk("never-b", "never", 0.4, 0),
+  ];
+  const batch = assembleBatch(list, 8, { rng: () => 0.01 }); // every eligible slot explores
+  const explored = batch.filter((c) => c.explored).map((c) => c.video.id);
+  assert.equal(explored[0], "never-a", "the never-seen topic first, its best clip");
+  assert.ok(explored.includes("tried-once"), "then the topic seen once");
+});
+
+test("recent signal: a run of bad views turns a topic down now, even with lots of long-term affinity", () => {
+  assert.equal(recentSignal(undefined), 0);
+  assert.ok(recentSignal({ sum: -1.5, n: 5 }) < -0.5);
+  assert.ok(recentSignal({ sum: 2, n: 4 }) > 0.5);
+  const v = clip("soc", { tags: [["soccer", 1]] });
+  const k = clipKeys(v);
+  const fan = user({ [`topic:${k.topic}`]: { score: 4, positive: 30 }, [`tag:${k.tags[0].key}`]: { score: 4, positive: 30 } });
+  const before = scoreCandidate(v, fan, ctx());
+  const fedUp = scoreCandidate(v, fan, ctx({ recent: new Map([[k.topic, { sum: -1.8, n: 6 }]]) }));
+  assert.ok(fedUp.parts.topic < before.parts.topic * 0.5, "long-term affinity is gated");
+  assert.ok(fedUp.parts.recent < 0);
+  assert.ok(fedUp.total < before.total - 1);
+});
+
+test("laughs: a laugh is a positive event, just under a like", () => {
+  const laugh = eventValue({ type: "laugh" });
+  assert.ok(laugh > 0 && laugh < eventValue({ type: "like" }));
+});
+
+test("laughs: the more often a viewer laughs, the more clips that made people laugh are worth to them", () => {
+  assert.equal(viewerHumor(0, 100), 0);
+  assert.ok(viewerHumor(2, 100) < viewerHumor(10, 100));
+  assert.equal(viewerHumor(50, 100), 1, "capped");
+  assert.ok(viewerHumor(1, 1) < 0.5, "one early laugh is not a sense of humor yet");
+
+  const joke = clip("joke", { tags: [["dogs", 1]] });
+  const laughedAt = new Map([["joke", { views: 20, completion_sum: 12, laughs: 6 }]]);
+  assert.equal(clipFunniness(joke, undefined), 0, "nothing says it's funny");
+  assert.ok(clipFunniness(clip("tag", { tags: [["prank", 1]] }), undefined) > 0, "a comedy tag counts a little before anyone laughs");
+  assert.ok(clipFunniness(joke, laughedAt.get("joke")) > clipFunniness(clip("tag", { tags: [["prank", 1]] }), undefined));
+
+  const laugher = { ...user(), humor: 1 };
+  const stoic = { ...user(), humor: 0 };
+  assert.ok(scoreCandidate(joke, laugher, ctx({ stats: laughedAt })).parts.humor > 0.3);
+  assert.equal(scoreCandidate(joke, stoic, ctx({ stats: laughedAt })).parts.humor, 0, "no laughs, no change");
+});
+
+test("laughs: the explanation says so only when people really laughed at the clip", () => {
+  const base = { video: { creator: "@x" }, parts: { humor: 0.5, topic: 0.1 }, why: { kind: "discovery", label: "x", clipTopics: [] } };
+  assert.equal(explainPick({ ...base, laughs: 4 }).label, "Because it made people laugh");
+  assert.equal(explainPick({ ...base, laughs: 0 }).kind, "discovery", "a comedy tag alone is not a claim about laughs");
 });

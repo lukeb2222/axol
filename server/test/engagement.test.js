@@ -151,3 +151,19 @@ test("API: POST /api/engagement records a batch; GET /api/feed serves a ranked b
     server.close();
   }
 });
+
+test("laughs: logged once per clip, counted in the clip's stats, and they train the viewer's taste", () => {
+  const viewer = makeViewer();
+  const [imp] = serveQueue(viewer, ["coffee-pov"]);
+  const r = recordEngagement(viewer, [{ impressionId: imp, type: "laugh" }, { impressionId: imp, type: "laugh" }]);
+  assert.deepEqual(r, { accepted: 2, applied: 1, rejected: 0 }, "a second laugh on the same clip is a repeat");
+  assert.equal(stats("coffee-pov").laughs, 1);
+  assert.ok(affinity(viewer, "topic", clipKeys(vid("coffee-pov")).topic).score > 0);
+});
+
+test("affinity is capped, so a binge can be unlearned", () => {
+  const viewer = makeViewer();
+  const imps = serveQueue(viewer, ["moto-pov", "moto-bigair", "moto-race"]);
+  recordEngagement(viewer, imps.flatMap((i) => [full(i, { rewatches: 3 }), { impressionId: i, type: "like" }, { impressionId: i, type: "share" }]));
+  assert.ok(affinity(viewer, "topic", "motocross").score <= 4 + 1e-9);
+});

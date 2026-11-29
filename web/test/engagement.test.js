@@ -75,3 +75,7 @@ test("queue: after the page starts unloading, the last clip's view is sent at on
   q.log({ impressionId: "b", type: "like" });
   assert.equal(sent.length, 2, "back to batching once the page is visible again");
 });
+
+test("beacon mirror: a hands-free laugh is logged for the ranking", () => {
+  assert.deepEqual(engagementFromBeacon({ impressionId: "i9", type: "laugh", tz: 60 }), { impressionId: "i9", type: "laugh" });
+});

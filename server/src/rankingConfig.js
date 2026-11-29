@@ -36,6 +36,9 @@ export const RANKING = {
     copyLink: 0.8,     // link copied: a send without the share sheet
     like: 0.7,
     save: 0.8,
+    // A laugh the camera picked up (hands-free "Made me laugh"). Involuntary, so honest, but the
+    // detector can mistake a big smile for one: just under a like.
+    laugh: 0.6,
     hide: -1.5,        // "Not interested": the strongest negative
   },
 
@@ -48,7 +51,11 @@ export const RANKING = {
     // Affinities are squashed with tanh(score / scale) into -1..1 before weighting, so one
     // creator binge can't swamp everything else.
     scale: 2.5,
+    // Stored affinity never goes past +/-cap (tanh(cap / scale) is about 0.92 of the maximum),
+    // so a taste that has changed can be unlearned in a visit or two rather than weeks.
+    cap: 4,
     tagsPerClip: 5,    // only a clip's most relevant tags train / are scored
+    formatTagFactor: 0.25, // "pov", "compilation", "funny": on every subject, so they count for a quarter
   },
 
   /* ------------------------------------------------------------------------------------
@@ -63,9 +70,13 @@ export const RANKING = {
     freshness: 0.25,        // newer clips get a lift that fades with freshnessHalfLifeDays
     seenPenalty: 0.8,       // per earlier time this clip was put in front of the viewer
     instant: 0.25,          // axol holds the file: starts instantly, never fails to play
+    humor: 0.6,             // viewers who laugh a lot get clips that make people laugh (see `humor`)
     noise: 0.05,            // tiny random tie-breaker so equal clips don't always come in one order
+    recentTopic: 0.8,       // the viewer's last few dozen events on this topic (see `recent`)
+    uncertainty: 0.35,      // bonus for topics the viewer has hardly seen, shrinking as 1/sqrt(1 + events)
   },
   freshnessHalfLifeDays: 10,
+  recent: { events: 16, halfLife: 4, boredAfter: 3 }, // the viewer's latest events; each counts half as much halfLife events later
 
   /* ------------------------------------------------------------------------------------
    * 4. Clip quality: rates over everyone's views, smoothed toward a prior so a clip with
@@ -74,11 +85,23 @@ export const RANKING = {
    * ---------------------------------------------------------------------------------- */
   quality: {
     priorViews: 10,
-    prior: { completion: 0.45, like: 0.05, share: 0.02, save: 0.02, quickSkip: 0.3, hide: 0.02 },
+    prior: { completion: 0.45, like: 0.05, share: 0.02, save: 0.02, quickSkip: 0.3, hide: 0.02, laugh: 0.01 },
     // Quality = weighted average of each rate's lift over its prior, (rate - prior) / prior,
     // with each lift clamped to [-1, maxLift] so one viral number can't run away with it.
     maxLift: 2,
-    weights: { completion: 0.5, like: 0.25, share: 0.3, save: 0.15, quickSkip: -0.35, hide: -0.4 },
+    weights: { completion: 0.5, like: 0.25, share: 0.3, save: 0.15, quickSkip: -0.35, hide: -0.4, laugh: 0.15 },
+  },
+
+  /* ------------------------------------------------------------------------------------
+   * 4b. Humor. How often a viewer laughs is their "laugh rate" (laughs per view, smoothed by
+   *     priorViews); at fullRate or more it counts in full. A clip is funny to the extent other
+   *     viewers laughed at it (its laugh lift), or, before anyone has, if it is tagged as comedy.
+   * ---------------------------------------------------------------------------------- */
+  humor: {
+    priorViews: 20,
+    fullRate: 0.1,          // laughing at one clip in ten is a lot
+    taggedFunny: 0.3,       // how funny a clip with a comedy tag but no laughs yet counts as (0..1)
+    tags: ["funny", "comedy", "humor", "meme", "prank", "stand-up", "standup", "sketch", "skit", "parody"],
   },
 
   /* ------------------------------------------------------------------------------------
@@ -109,6 +132,10 @@ export const RANKING = {
   exploration: {
     rate: 0.15,
     maxShare: 0.25,       // never more than this share of a batch
+    coldRate: 0.25,       // until the viewer has coldStart.events events, explore more...
+    coldMaxShare: 0.3,    // ...up to this share of a batch
+    minTopicEvents: 2,    // a topic the viewer has fewer events on than this is still "new" to them
+    settledAffinity: 0.5, // topics past this (squashed) affinity, either way, are no longer explored
     underExposedViews: 5, // a clip with fewer global views than this counts as new
     firstSlot: 2,         // exploration never takes the first two slots of a batch
   },

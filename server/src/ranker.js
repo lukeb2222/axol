@@ -205,7 +205,7 @@ export function rankBatch(candidates, model, size = R.batchSize, opts = {}) {
 // axol holds the file and can play it in its own player.
 export const PLAYABLE = "(v.source = 'youtube' OR v.media_file != '')";
 
-export function unseenCandidates(userId, limit = 400) {
+export function unseenCandidates(userId, limit = 1200) {
   return q.all(
     `SELECT v.* FROM videos v
      WHERE v.tagged = 1 AND ${PLAYABLE} AND v.id NOT IN (

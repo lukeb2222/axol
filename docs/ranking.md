@@ -39,11 +39,14 @@ idea that runs inside axol's SQLite database with no extra services.
    two in a row on one topic (one for new viewers). If the catalog can't satisfy that, the feed
    still fills rather than coming back empty.
 6. **Exploration** (`explorationSlots`, `assembleBatch`): each slot from the third on has a 15%
-   chance (max 25% of a batch, about 11% on average for a batch of 8) of going to a clip that's new
-   to the viewer (no creator, topic or tag history) or seen by fewer than 5 people. These are
-   labelled "Something new, to see if it lands".
+   chance (max 25% of a batch; 25% and 30% for new viewers and for viewers whose recent views went
+   badly) of going to the best clip from the topic the viewer has seen least: first topics with
+   fewer than 2 events, then topics that are neither a clear love nor a clear dislike, then clips
+   seen by fewer than 5 people. These are labelled "Something new, to see if it lands".
 7. **Explanations** keep axol's truthful labels. A clip picked mainly for its creator, after at
-   least two positive interactions with them, says "Because you watch @creator".
+   least two positive interactions with them, says "Because you watch @creator". A clip picked
+   mainly because other people laughed at it, for a viewer who laughs a lot, says "Because it made
+   people laugh".
 
 ## Where each signal comes from
 
@@ -79,13 +82,57 @@ All the knobs are in `server/src/rankingConfig.js`, with comments:
 - `quality`: priors and how much each global rate counts.
 - `coldStart.events` / `coldStart.popularity`: how long popularity carries a new viewer.
 - `diversity`: the maximum run per creator and per topic.
-- `exploration.rate` / `maxShare`: how much of the feed tests new things.
+- `exploration.rate` / `maxShare` (and `coldRate` / `coldMaxShare`): how much of the feed tests new things.
+- `recent`, `weights.recentTopic`, `affinity.cap`: how fast the feed reacts to a change of taste.
+- `humor`, `weights.humor`, `eventValue.laugh`: how much laughs count.
+
+To see what a change does to accuracy, run `npm run eval:ranking --prefix server` (about a
+minute). It drives simulated viewers with known taste through the real feed routes and prints,
+for each kind of viewer and for both rankers, the share of the feed they truly love. Try a knob
+without editing this file: `npm run eval:ranking --prefix server -- --engine reels --set weights.humor=0`.
 
 To check a change, run `npm test --prefix server`. `server/test/ranking.test.js` covers the
 scoring rules and `server/test/engagement.test.js` covers the feed end to end. Both use a seeded
 RNG, so the results don't change between runs.
 
+## Accuracy
+
+Measured with `scripts/eval-ranking.js` (6 seeds, 6 kinds of viewer, 3 of each, 15 topics,
+600 clips). Share of served clips from something the viewer truly loves:
+
+| | visits 1-2 | visits 3-6 | visits 7-12 |
+|---|---|---|---|
+| classic ranker (`AXOL_RANKER=classic`) | 40% | 60% | 61% |
+| Reels ranker as first written | 50% | 68% | 31% |
+| Reels ranker now | 49% | 74% | 63% |
+
+What changed after the first version, and why:
+
+- **Exploration covers new ground.** It used to pick among "new" clips by score, and almost no
+  clip stayed new once broad tags like `sports` or `pov` had any affinity, so it re-tested what
+  the viewer already liked. It now tries the topic the viewer has seen least (then topics still
+  undecided), and explores more for new viewers and for viewers whose recent views went badly.
+  Viewers with no onboarding went from 22% to about 65% loved clips in later visits.
+- **Uncertainty bonus.** Topics the viewer has hardly seen get a small lift that shrinks as
+  1/sqrt(1 + events), so a possible love isn't buried forever.
+- **Recent behaviour counts.** The last ~16 events per topic (newest weighing most) add a term and
+  turn down the long-term terms when they've gone badly, and stored affinity is capped. A viewer
+  who goes off a topic stops seeing it within about a visit instead of after it runs out.
+- **Format tags count for a quarter.** `pov`, `compilation`, `funny` are on every subject.
+- **More candidates.** `unseenCandidates` returns the newest 1200 unseen clips (was 400), so a
+  large catalog doesn't hide older clips the viewer would love. Ranking 1200 takes ~45 ms.
+- **Laughs.** A hands-free "Made me laugh" is an engagement event (worth just under a like) and is
+  counted per clip in `clip_stats.laughs`. The more often a viewer laughs (laughs per view), the
+  more clips that made other people laugh are worth to them (`weights.humor`); viewers who never
+  use the feature are unaffected. The laugh detection itself ships in the face-gestures change.
+
+`server/test/feedAccuracy.test.js` runs a smaller version of the same simulation in `npm test`
+and fails if accuracy drops back toward the first version's numbers.
+
 ## Limits
+
+- The simulated viewers are a model, not real people: they show which way a change moves
+  accuracy, not the exact numbers real viewers would give.
 
 - Personalization needs data. A viewer's own affinities reach full weight after 15 counted
   events, and clip quality means little until a clip has a few dozen views. Until then the feed
