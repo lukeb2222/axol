@@ -17,6 +17,7 @@ export const SHORTCUTS = [
   { keys: "K or ↑", action: "Previous clip" },
   { keys: "Space", action: "Pause or play" },
   { keys: "L", action: "Like" },
+  { keys: "S", action: "Save" },
   { keys: "C", action: "Copy link" },
   { keys: "M", action: "Sound on or off" },
   { keys: "?", action: "Show these shortcuts" },
