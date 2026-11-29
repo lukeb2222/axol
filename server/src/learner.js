@@ -2,6 +2,7 @@
 import { db, q, now, transaction } from "./db.js";
 import { config } from "./config.js";
 import { topicKey, relate } from "./topics.js";
+import { modeDamp } from "./vibes.js";
 
 const L = config.learning;
 
@@ -19,6 +20,8 @@ export function engagementScore(imp) {
   if (watched < L.quickSkipMs && completion < 0.25) score = -1; // hard skip
   else score = clamp((completion - L.neutralCompletion) * 2, -1, 1.2);
   if (imp.liked) score += 0.6;
+  // Saving a clip to watch again is at least as deliberate as a like.
+  if (imp.saved) score += 0.7;
   if (imp.shared) score += 0.5;
   if (imp.replays > 0) score += 0.2 * Math.min(3, imp.replays);
   return clamp(score, -1.5, 2);
@@ -62,6 +65,9 @@ export function learnFromImpression(userId, imp, video) {
       return best;
     };
     for (const { tag, relevance } of tags) {
+      // A tag the viewer's vibe mode went looking for teaches less: the mode, not their taste,
+      // put it on screen (vibes.js). Outside a mode this is 1.
+      const damp = modeDamp(imp.mode, tag);
       // The same topic under another name ("big-air-motocross") trains the row the viewer already has.
       const own = byKey.get(topicKey(tag));
       const row = own ? get.get(userId, own.tag) : null;
@@ -69,7 +75,7 @@ export function learnFromImpression(userId, imp, video) {
       if (row) {
         // Soft ceiling: the closer |w| is to maxWeight the smaller the step.
         const room = 1 - Math.min(1, Math.abs(row.weight) / L.maxWeight);
-        const delta = L.rate * score * relevance * (0.35 + 0.65 * room);
+        const delta = L.rate * score * relevance * damp * (0.35 + 0.65 * room);
         const w = clamp(row.weight + delta, -L.maxWeight, L.maxWeight);
         upd.run(w, positive, now(), userId, own.tag);
         own.weight = w;
@@ -81,12 +87,12 @@ export function learnFromImpression(userId, imp, video) {
         // No interest in exactly this, but one on the same subject: train it at reduced strength.
         const r = rel.row;
         const room = 1 - Math.min(1, Math.abs(r.weight) / L.maxWeight);
-        const delta = L.rate * score * relevance * 0.6 * rel.strength * (0.35 + 0.65 * room);
+        const delta = L.rate * score * relevance * damp * 0.6 * rel.strength * (0.35 + 0.65 * room);
         const w = clamp(r.weight + delta, -L.maxWeight, L.maxWeight);
         upd.run(w, positive, now(), userId, r.tag);
         r.weight = w;
         deltas.push({ tag: r.tag, delta, weight: w });
-      } else if (score > 0.3 && relevance >= 0.5) {
+      } else if (score > 0.3 && relevance >= 0.5 && damp === 1) {
         // Only adopt brand-new topics when the clip clearly landed.
         const w = L.rate * score * relevance;
         ins.run(userId, tag, w, positive, now());

@@ -2,7 +2,9 @@
 import { db, q, uid, now, transaction } from "./db.js";
 import { config } from "./config.js";
 import { safeTags } from "./learner.js";
-import { loadUserModel, rankBatch, scoreVideo, unseenCandidates } from "./ranker.js";
+import { loadUserModel, rankBatch, scoreVideo, unseenCandidates, compactWhy } from "./ranker.js";
+import { getVibe, setVibe, isVibe, vibeOf, DEFAULT_VIBE } from "./vibes.js";
+import { savedSet } from "./saves.js";
 import { boostTopic, lessTopic } from "./preferences.js";
 import { isAbout, topicKey, prettyTopic, steerableTopics } from "./topics.js";
 import { publicVideo } from "./videoView.js";
@@ -11,20 +13,56 @@ import { saveQueries } from "./ingest.js";
 const round = (x) => Math.round(x * 1000) / 1000;
 
 /** One clip as the player receives it. `reason` is always `why.label`: one source for both. */
-export function feedItem(impressionId, video, scored) {
-  return { impressionId, reason: scored.why.label, why: scored.why, score: round(scored.total), ...publicVideo(video) };
+export function feedItem(impressionId, video, scored, { saved = false } = {}) {
+  return { impressionId, reason: scored.why.label, why: scored.why, score: round(scored.total), saved, ...publicVideo(video) };
 }
 
-/** Rank and record the next batch for this viewer. */
+const INSERT_IMPRESSION = "INSERT INTO impressions (id, user_id, video_id, served_at, duration_ms, reason, why_json, mode, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const modeColumn = (mode) => (mode && mode !== DEFAULT_VIBE ? mode : "");
+
+/**
+ * Rank and record the next batch for this viewer, under their vibe mode unless `opts.mode` says
+ * otherwise. Each impression keeps its compact explanation and the mode it was ranked under.
+ */
 export function serveBatch(userId, candidates, size = config.ranking.batchSize, opts = {}) {
   const model = loadUserModel(userId);
-  const picked = rankBatch(candidates, model, size, opts);
-  const ins = db.prepare("INSERT INTO impressions (id, user_id, video_id, served_at, duration_ms, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const mode = opts.mode || getVibe(userId);
+  const picked = rankBatch(candidates, model, size, { ...opts, mode });
+  const ins = db.prepare(INSERT_IMPRESSION);
+  const saved = savedSet(userId, picked.map((p) => p.video.id));
   return transaction(() => picked.map((p) => {
     const id = uid();
-    ins.run(id, userId, p.video.id, now(), p.video.duration_ms, p.why.label, now());
-    return feedItem(id, p.video, p);
+    ins.run(id, userId, p.video.id, now(), p.video.duration_ms, p.why.label, JSON.stringify(compactWhy(p.why)), modeColumn(mode), now());
+    return feedItem(id, p.video, p, { saved: saved.has(p.video.id) });
   }));
+}
+
+/** The explanation stored when a clip was served: what the Why panel showed at the time. */
+export function storedWhy(userId, impressionId) {
+  const row = q.get("SELECT reason, why_json, mode FROM impressions WHERE id = ? AND user_id = ?", String(impressionId || ""), userId);
+  if (!row) return null;
+  let why = null;
+  try { why = row.why_json ? JSON.parse(row.why_json) : null; } catch {}
+  return { ...(why || { kind: "", label: row.reason, detail: "", signals: [] }), mode: row.mode || DEFAULT_VIBE };
+}
+
+/**
+ * Switch the viewer's vibe mode and re-plan what they have not reached yet.
+ * `queue` is the impression ids loaded after the clip on screen. Those that were never played are
+ * released (so they stay eligible) and replaced by a fresh batch ranked under the new mode. The
+ * clip on screen is never touched, and nothing in the interest model changes.
+ */
+export function switchVibe(userId, { mode, queue = [], size = config.ranking.batchSize } = {}) {
+  if (!isVibe(mode)) throw new SteerError("unknown vibe mode");
+  setVibe(userId, mode);
+  const ids = [...new Set((queue || []).map(String))].slice(0, 40);
+  const drop = db.prepare("DELETE FROM impressions WHERE id = ? AND user_id = ? AND finalized = 0 AND watched_ms = 0");
+  let released = 0;
+  transaction(() => { for (const id of ids) released += Number(drop.run(id, userId).changes || 0); });
+  const items = serveBatch(userId, unseenCandidates(userId), size, { mode });
+  const v = vibeOf(mode);
+  const message = mode === DEFAULT_VIBE ? "Back to your feed, exactly as axol has learned it." : `${v.label} mode: ${v.blurb} Your taste profile is unchanged.`;
+  return { mode, queue: items, released, message };
 }
 
 /** Is this clip about the topic? Decided by its tags, the same way everywhere. */
@@ -78,9 +116,10 @@ export function steerFeed(userId, { impressionId, tag, direction, queue = [], re
   const queued = ids.map((id) => byImp.get(id)).filter((r) => r && !r.finalized && r.watched_ms === 0);
 
   const model = loadUserModel(userId); // already reflects the new preference
+  const mode = opts.mode || getVibe(userId);
   const taken = new Set([current.video_id, ...queued.map((r) => r.id)]);
   const pool = unseenCandidates(userId).filter((v) => !taken.has(v.id));
-  const best = (list, n) => rankBatch(list, model, n, { ...opts, wild: false });
+  const best = (list, n) => rankBatch(list, model, n, { ...opts, mode, wild: false });
 
   let next = queued.map((r) => ({ kind: "kept", impressionId: r.impression_id, video: r }));
   let removed = 0, added = 0;
@@ -113,18 +152,19 @@ export function steerFeed(userId, { impressionId, tag, direction, queue = [], re
     });
   }
 
-  const ins = db.prepare("INSERT INTO impressions (id, user_id, video_id, served_at, duration_ms, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
-  const relabel = db.prepare("UPDATE impressions SET reason = ? WHERE id = ?");
+  const ins = db.prepare(INSERT_IMPRESSION);
+  const relabel = db.prepare("UPDATE impressions SET reason = ?, why_json = ? WHERE id = ?");
   const drop = db.prepare("DELETE FROM impressions WHERE id = ? AND user_id = ? AND finalized = 0 AND watched_ms = 0");
+  const saved = savedSet(userId, next.map((e) => e.video.id));
   const items = transaction(() => {
     for (const id of release) drop.run(id, userId); // never shown, so they stay eligible later
     return next.map((e) => {
       // Explanations are recomputed against the updated profile so labels stay truthful.
-      const scored = e.scored || scoreVideo(e.video, model, { rand: () => 0.5 }) || { total: 0, why: { kind: "discovery", label: "Something new, to see if it lands", topic: null, clipTopics: [], detail: "" } };
+      const scored = e.scored || scoreVideo(e.video, model, { rand: () => 0.5, mode }) || { total: 0, why: { kind: "discovery", label: "Something new, to see if it lands", topic: null, clipTopics: [], detail: "", signals: [] } };
       let id = e.impressionId;
-      if (id) relabel.run(scored.why.label, id);
-      else { id = uid(); ins.run(id, userId, e.video.id, now(), e.video.duration_ms, scored.why.label, now()); }
-      return feedItem(id, e.video, scored);
+      if (id) relabel.run(scored.why.label, JSON.stringify(compactWhy(scored.why)), id);
+      else { id = uid(); ins.run(id, userId, e.video.id, now(), e.video.duration_ms, scored.why.label, JSON.stringify(compactWhy(scored.why)), modeColumn(mode), now()); }
+      return feedItem(id, e.video, scored, { saved: saved.has(e.video.id) });
     });
   });
 

@@ -12,6 +12,7 @@ import { loadUserModel, scoreVideo, isAvoided, PLAYABLE } from "./ranker.js";
 import { stemWord, topicKey } from "./topics.js";
 import { normalizeTag } from "./ai/taxonomy.js";
 import { publicVideo } from "./videoView.js";
+import { savedSet } from "./saves.js";
 import { discoverTopic, topicStatus, saveQueries } from "./ingest.js";
 
 const QUERY_NOISE = new Set(["short", "video", "clip", "reel", "tiktok", "youtube", "instagram", "the", "and", "of", "for", "to", "in", "a", "an", "on", "with", "how", "best"]);
@@ -137,11 +138,12 @@ function catalog() {
 function serve(userId, raw, videos) {
   const ins = db.prepare("INSERT INTO impressions (id, user_id, video_id, served_at, duration_ms, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
   const label = `You searched ${raw}`;
+  const saved = savedSet(userId, videos.map((v) => v.id));
   return transaction(() => videos.map((v) => {
     const id = uid();
     ins.run(id, userId, v.id, now(), v.duration_ms, label, now());
     const item = publicVideo(v);
-    return { impressionId: id, reason: label, ...item,
+    return { impressionId: id, reason: label, saved: saved.has(v.id), ...item,
       why: { kind: "search", label, topic: null, clipTopics: item.topics.map((t) => t.label), detail: `It matches your search for “${raw}”.` } };
   }));
 }
